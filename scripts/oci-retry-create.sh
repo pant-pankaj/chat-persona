@@ -7,7 +7,9 @@
 # Optional settings (put them before the command):
 #   OCPUS=2 MEM=12 bash oci-retry-create.sh     smaller machine (default 4 OCPU / 24 GB)
 #   WAIT=300 bash oci-retry-create.sh           seconds between tries (default 120)
-#   SSH_KEY_FILE=~/mykey.pub bash ...           your own public key (default: one made in Cloud Shell)
+#   SSH_KEY_FILE=~/mykey.pub bash ...           your own public key (default: ~/.ssh/id_rsa.pub, made if missing)
+#
+# Run it as a file (bash oci-retry-create.sh). Pasting it line by line into the terminal will not work.
 #   SUBNET_OCID=ocid1.subnet... bash ...        a specific subnet (default: first public subnet found)
 #
 # Before running: create a network once with
@@ -58,10 +60,14 @@ if [[ -z "$IMAGE" || "$IMAGE" == "null" ]]; then
   echo "Could not find the Ubuntu 24.04 Arm image in this region."; exit 1
 fi
 
-KEY="${SSH_KEY_FILE:-$HOME/.ssh/id_ed25519.pub}"
+# RSA, because Cloud Shell runs in FIPS mode, which refuses ed25519 keys.
+KEY="${SSH_KEY_FILE:-$HOME/.ssh/id_rsa.pub}"
 if [[ ! -f "$KEY" ]]; then
-  say "No SSH key found; creating one in Cloud Shell ($HOME/.ssh/id_ed25519)."
-  mkdir -p "$HOME/.ssh" && ssh-keygen -t ed25519 -N "" -f "${KEY%.pub}" -q
+  say "No SSH key found; creating one in Cloud Shell (${KEY%.pub})."
+  mkdir -p "$HOME/.ssh" && ssh-keygen -t rsa -b 4096 -N "" -f "${KEY%.pub}" -q
+fi
+if [[ ! -f "$KEY" ]]; then
+  echo "Could not create an SSH key. Make one with: ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa"; exit 1
 fi
 
 say "Region AD:  $AD"
