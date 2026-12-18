@@ -79,6 +79,22 @@ public sealed class ParseResult
     public ParseStats Stats { get; init; } = new();
     public List<string> Warnings { get; init; } = new();
 
+    /// <summary>
+    /// Wraps messages that are already stored (for example a persona's merged history)
+    /// so the profiler and example builder can work on them like a fresh parse.
+    /// </summary>
+    public static ParseResult FromMessages(List<ChatMessage> messages)
+    {
+        var ordered = messages.OrderBy(m => m.Timestamp).ThenBy(m => m.Index).ToList();
+        var participants = ordered
+            .Where(m => m.Kind != MessageKind.System && m.Sender.Length > 0)
+            .GroupBy(m => m.Sender)
+            .OrderByDescending(g => g.Count())
+            .Select(g => g.Key)
+            .ToList();
+        return new ParseResult { Messages = ordered, Participants = participants };
+    }
+
     public DateTime? FirstMessageAt => Messages.Count == 0 ? null : Messages[0].Timestamp;
     public DateTime? LastMessageAt => Messages.Count == 0 ? null : Messages[^1].Timestamp;
     public bool IsGroupChat => Participants.Count > 2;

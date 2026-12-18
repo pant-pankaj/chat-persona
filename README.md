@@ -2,7 +2,7 @@
 
 Imports a WhatsApp chat export, learns how one person texts, and prepares everything the chat model needs to reply in their style.
 
-This is **step 1 of the build plan**: the import pipeline. The API, model and app come next and are built on top of this library.
+**Done so far:** the import pipeline (step 1) and the API for accounts, imports and personas (step 2). Next: the chat endpoint with retrieval and the local model.
 
 ## What's here
 
@@ -12,10 +12,63 @@ src/ChatPersona.Core     The library (no external packages, .NET 8 only)
   Import/                Fingerprints and re-import merging
   Profile/               Turns (message bursts) and the style profile
   Training/              Reply examples for retrieval and fine-tuning
+src/ChatPersona.Api      ASP.NET Core API: accounts, consent, imports, personas
 src/ChatPersona.Cli      Command-line tool to try it on a real export
 tests/ChatPersona.Tests  16 tests and 9 sample exports
+scripts/smoke-test.sh    30 end-to-end checks against a running API
 docs/oracle-setup.md     Setting up the free Oracle server
 ```
+
+## API
+
+Run it:
+
+```bash
+dotnet run --project src/ChatPersona.Api          # http://localhost:5116
+scripts/smoke-test.sh                             # in another terminal (needs curl and jq)
+```
+
+Settings: `Storage:Path` (default `data`), e.g. `Storage__Path=/srv/chatpersona dotnet ChatPersona.Api.dll`.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/health` | Server is up |
+| GET | `/terms` | Current terms text and version; the app shows this before every upload |
+| POST | `/auth/register` | `{email, password}` → access and refresh tokens |
+| POST | `/auth/login` | `{email, password}` → tokens |
+| POST | `/auth/refresh` | `{refreshToken}` → new tokens (access tokens last 1 hour, refresh tokens 30 days) |
+| POST | `/imports` | Multipart: `file`, `consent=true`, `consentVersion`, optional `dateOrder=dmy\|mdy\|ymd` → who is in the chat |
+| GET | `/imports`, `/imports/{id}` | Import history and details |
+| POST | `/imports/{id}/persona` | `{name}` → creates the persona, style profile, prompt and reply examples |
+| DELETE | `/imports/{id}` | Discard an import before choosing a persona |
+| GET | `/personas`, `/personas/{id}` | Personas; the detail includes the profile and prompt |
+| GET | `/personas/{id}/examples?skip=&take=` | Real message → reply pairs, paged |
+| POST | `/personas/{id}/imports` | Re-import a newer export. Optional `confirmRename=true`, `confirmNoOverlap=true` |
+| DELETE | `/personas/{id}` | Delete a persona and all its messages |
+| DELETE | `/account` | Delete the account and everything in it |
+
+Send `Authorization: Bearer <accessToken>` on everything except `/health`, `/terms` and `/auth/*`.
+
+Errors always look like `{ "status": 400, "detail": "readable message", "code": "consent_required" }`. The app switches on `code`:
+
+| Code | When |
+| --- | --- |
+| `consent_required`, `terms_changed` | Terms not accepted, or accepted an older version (`details.termsVersion` has the current one) |
+| `not_whatsapp`, `empty_file`, `bad_zip`, `no_chat_in_zip`, `too_large` | Bad upload |
+| `unknown_persona` | Chosen name is not in the chat (`details.participants` lists who is) |
+| `rename_suggested` | Re-import where a contact seems renamed; resend with `confirmRename=true` |
+| `no_overlap` | Re-import shares nothing with the stored chat; resend with `confirmNoOverlap=true` only if it is the same chat |
+| `persona_not_in_chat` | Re-import of a different chat |
+| `import_used` | Import already turned into a persona |
+| `email_taken`, `weak_password`, `invalid_email`, `invalid_login`, `refresh_expired` | Accounts |
+
+### Storage and privacy
+
+- Every user's data is in its own folder, **compressed and encrypted** with ASP.NET Data Protection (AES-256). The user index stores only a SHA-256 of each email.
+- **Back up `data/keys`.** Without it, stored chats cannot be decrypted.
+- Deleting a persona or an account deletes the files, not just a flag.
+- Login and sign-up are limited to 10 attempts a minute per IP address. Uploads are limited to 200 MB.
+- Storage sits behind `IChatStore`, so it can move to SQLite or Postgres later without changing the endpoints. Encrypted files were used for now because the package feed was not reachable while building; they need no database server, which suits the small free machine.
 
 ## What the import handles
 
@@ -84,4 +137,4 @@ Error codes from `ChatImportException.Code`: `empty_file`, `not_whatsapp`, `no_m
 
 1. Run `parse` on real exports from Android and iPhone and fix anything they reveal.
 2. Set up the Oracle server (`docs/oracle-setup.md`) and test a model's reply speed on it.
-3. Add the ASP.NET Core API with SQLite: `POST /imports` using this library, then the chat endpoint.
+3. Chat endpoint: retrieve similar reply examples, build the prompt, call the local model through llama.cpp, stream the reply.
