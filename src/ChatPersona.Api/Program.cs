@@ -4,6 +4,7 @@ using ChatPersona.Api.Endpoints;
 using ChatPersona.Api.Services;
 using ChatPersona.Api.Storage;
 using ChatPersona.Core;
+using ChatPersona.Core.Chat;
 using ChatPersona.Core.Parsing;
 using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.DataProtection;
@@ -25,6 +26,14 @@ builder.Services.AddDataProtection()
 builder.Services.AddSingleton<IChatStore>(sp =>
     new EncryptedFileStore(dataPath, sp.GetRequiredService<IDataProtectionProvider>()));
 builder.Services.AddSingleton<PersonaBuilder>();
+
+// The model that writes replies. Provider "retrieval" (default) needs no model: it answers with the
+// closest real reply. "openai" talks to llama.cpp's llama-server, Ollama or any OpenAI-compatible server.
+var modelOptions = builder.Configuration.GetSection("Model").Get<ModelOptions>() ?? new ModelOptions();
+builder.Services.AddSingleton(modelOptions);
+builder.Services.AddHttpClient("model");
+builder.Services.AddSingleton<ChatModelProvider>();
+builder.Services.AddSingleton<ChatService>();
 builder.Services.AddSingleton<IPasswordHasher<UserRecord>, PasswordHasher<UserRecord>>();
 
 builder.Services.AddAuthentication(BearerTokenDefaults.AuthenticationScheme)
@@ -81,12 +90,14 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/health", (ChatModelProvider models) =>
+    Results.Ok(new { status = "ok", model = models.Model?.Name ?? "retrieval (no model configured)" }));
 app.MapGet("/terms", () => Results.Ok(new { version = Terms.Version, text = Terms.Text }));
 
 app.MapAuthEndpoints();
 app.MapImportEndpoints();
 app.MapPersonaEndpoints();
+app.MapChatEndpoints();
 
 app.MapDelete("/account", async (System.Security.Claims.ClaimsPrincipal user, IChatStore store) =>
 {

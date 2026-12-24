@@ -34,4 +34,9 @@ public interface IChatStore
     Task<List<ChatMessage>> GetPersonaMessagesAsync(string userId, string personaId);
     Task SaveExamplesAsync(string userId, string personaId, List<ReplyExample> examples);
     Task<List<ReplyExample>> GetExamplesAsync(string userId, string personaId);
+
+    Task SaveConversationAsync(string userId, string personaId, List<ChatTurn> turns);
+    Task<List<ChatTurn>> GetConversationAsync(string userId, string personaId);
+    Task SaveLearnedAsync(string userId, string personaId, List<LearnedExample> learned);
+    Task<List<LearnedExample>> GetLearnedAsync(string userId, string personaId);
 }

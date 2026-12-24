@@ -141,6 +141,8 @@ public sealed class EncryptedFileStore : IChatStore
             DeleteIfExists(Path.Combine(dir, $"{id}.bin"));
             DeleteIfExists(Path.Combine(dir, $"{id}.messages.bin"));
             DeleteIfExists(Path.Combine(dir, $"{id}.examples.bin"));
+            DeleteIfExists(Path.Combine(dir, $"{id}.chat.bin"));
+            DeleteIfExists(Path.Combine(dir, $"{id}.learned.bin"));
             return Task.CompletedTask;
         });
 
@@ -157,6 +159,20 @@ public sealed class EncryptedFileStore : IChatStore
 
     public async Task<List<ReplyExample>> GetExamplesAsync(string userId, string personaId) =>
         await ReadAsync<List<ReplyExample>>(Path.Combine(UserDir(userId), "personas", $"{SafeId(personaId)}.examples.bin")) ?? new();
+
+    public Task SaveConversationAsync(string userId, string personaId, List<ChatTurn> turns) =>
+        WithUserLock(userId, () =>
+            WriteAsync(Path.Combine(EnsureDir(userId, "personas"), $"{SafeId(personaId)}.chat.bin"), turns));
+
+    public async Task<List<ChatTurn>> GetConversationAsync(string userId, string personaId) =>
+        await ReadAsync<List<ChatTurn>>(Path.Combine(UserDir(userId), "personas", $"{SafeId(personaId)}.chat.bin")) ?? new();
+
+    public Task SaveLearnedAsync(string userId, string personaId, List<LearnedExample> learned) =>
+        WithUserLock(userId, () =>
+            WriteAsync(Path.Combine(EnsureDir(userId, "personas"), $"{SafeId(personaId)}.learned.bin"), learned));
+
+    public async Task<List<LearnedExample>> GetLearnedAsync(string userId, string personaId) =>
+        await ReadAsync<List<LearnedExample>>(Path.Combine(UserDir(userId), "personas", $"{SafeId(personaId)}.learned.bin")) ?? new();
 
     // ---------- helpers ----------
 

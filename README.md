@@ -2,7 +2,7 @@
 
 Imports a WhatsApp chat export, learns how one person texts, and prepares everything the chat model needs to reply in their style.
 
-**Done so far:** the import pipeline (step 1) and the API for accounts, imports and personas (step 2). Next: the chat endpoint with retrieval and the local model.
+**Done so far:** the import pipeline (step 1), the API for accounts, imports and personas (step 2), and chat (step 3): retrieval of real past replies, prompt building, streaming replies from a local open-source model, and learning from feedback.
 
 ## What's here
 
@@ -14,8 +14,11 @@ src/ChatPersona.Core     The library (no external packages, .NET 8 only)
   Training/              Reply examples for retrieval and fine-tuning
 src/ChatPersona.Api      ASP.NET Core API: accounts, consent, imports, personas
 src/ChatPersona.Cli      Command-line tool to try it on a real export
-tests/ChatPersona.Tests  16 tests and 9 sample exports
-scripts/smoke-test.sh    30 end-to-end checks against a running API
+  Chat/                  Retrieval, prompt building, model client, reply cleanup
+tests/ChatPersona.Tests  23 tests and 9 sample exports
+scripts/smoke-test.sh    42 end-to-end checks against a running API
+scripts/mock-llm.py      Fake model server for testing without a real model
+scripts/oci-retry-create.sh  Keeps trying to create the free Oracle Arm server
 docs/oracle-setup.md     Setting up the free Oracle server
 ```
 
@@ -45,6 +48,11 @@ Settings: `Storage:Path` (default `data`), e.g. `Storage__Path=/srv/chatpersona 
 | GET | `/personas/{id}/examples?skip=&take=` | Real message → reply pairs, paged |
 | POST | `/personas/{id}/imports` | Re-import a newer export. Optional `confirmRename=true`, `confirmNoOverlap=true` |
 | DELETE | `/personas/{id}` | Delete a persona and all its messages |
+| POST | `/personas/{id}/chat` | `{message}` → the persona's reply (1 to 4 messages) |
+| POST | `/personas/{id}/chat/stream` | Same, streamed as Server-Sent Events: `start`, `token`…, `done` |
+| GET | `/personas/{id}/chat?before=&take=` | Conversation history, newest last |
+| POST | `/personas/{id}/chat/{messageId}/feedback` | `{rating: "up"\|"down", editedText}`; liked and edited replies are used as examples from the next message on |
+| DELETE | `/personas/{id}/chat` | Clear the conversation (learned examples stay) |
 | DELETE | `/account` | Delete the account and everything in it |
 
 Send `Authorization: Bearer <accessToken>` on everything except `/health`, `/terms` and `/auth/*`.
@@ -61,6 +69,39 @@ Errors always look like `{ "status": 400, "detail": "readable message", "code": 
 | `persona_not_in_chat` | Re-import of a different chat |
 | `import_used` | Import already turned into a persona |
 | `email_taken`, `weak_password`, `invalid_email`, `invalid_login`, `refresh_expired` | Accounts |
+| `empty_message`, `message_too_long`, `invalid_rating`, `empty_feedback` | Chat |
+
+### How a reply is made
+
+1. The user's message is saved to the conversation.
+2. **Retrieval:** the persona's real past exchanges are ranked against the message (BM25 keyword search, with Hinglish spelling folded so "yaaar", "yaar" and "yar" match, and "nhi" matches "nahi"). The best 9 plus 3 general style samples go into the prompt. Replies the user liked or corrected rank higher.
+3. **Prompt:** style rules from the profile, who they are texting, the examples, and the last 16 messages.
+4. **Model:** generates 1 to 4 short messages. If it says something like "As an AI…", it is asked once more with a stricter note; if it still breaks character, the closest real reply is used instead.
+5. **No model or model down:** the closest real reply is sent, so the user always gets an answer. `meta.source` says which happened: `model`, `retrieval` or `fallback`.
+
+### Connecting a model
+
+Without settings, the API runs in **retrieval mode**: no model needed, it answers with the most fitting real reply. Good for testing the whole app today.
+
+To use a real model, run any OpenAI-compatible server on the same machine and point the API at it. Both options below are open source and keep chats on your own server.
+
+**llama.cpp** (lightest; best for the Oracle Arm server):
+
+```bash
+./build/bin/llama-server -m qwen2.5-3b-instruct-q4_k_m.gguf -c 4096 -t 4 --host 127.0.0.1 --port 8080
+Model__Provider=openai Model__BaseUrl=http://localhost:8080/v1 dotnet ChatPersona.Api.dll
+```
+
+**Ollama** (easiest to install):
+
+```bash
+ollama pull qwen2.5:3b
+Model__Provider=openai Model__BaseUrl=http://localhost:11434/v1 Model__Model=qwen2.5:3b dotnet ChatPersona.Api.dll
+```
+
+Other settings: `Model__MaxTokens` (default 160), `Model__Temperature` (0.8), `Model__TimeoutSeconds` (120). `GET /health` shows which model is in use. When a reply falls back, the server log says why.
+
+To test with no model at all, `python3 scripts/mock-llm.py` starts a fake one on port 8099.
 
 ### Storage and privacy
 
@@ -137,4 +178,6 @@ Error codes from `ChatImportException.Code`: `empty_file`, `not_whatsapp`, `no_m
 
 1. Run `parse` on real exports from Android and iPhone and fix anything they reveal.
 2. Set up the Oracle server (`docs/oracle-setup.md`) and test a model's reply speed on it.
-3. Chat endpoint: retrieve similar reply examples, build the prompt, call the local model through llama.cpp, stream the reply.
+3. Once a server with a model exists, try real chats and tune `Model__Temperature` and the number of examples.
+4. Memory: pull facts out of new conversations ("exam on Monday") and add them to the prompt.
+5. The MAUI app: import, consent, chat screen with streaming, feedback buttons.

@@ -18,6 +18,7 @@ public sealed class PersonaBuilder
         var profile = StyleProfiler.Build(chat, persona.Name);
         var examples = ExampleBuilder.Build(chat, persona.Name);
 
+        persona.UserName = chat.Participants.FirstOrDefault(p => p != persona.Name);
         persona.Profile = profile;
         persona.Prompt = profile.ToPromptText();
         persona.MessageCount = chat.Messages.Count;

@@ -92,6 +92,47 @@ check "a different chat is refused" "400 persona_not_in_chat" "$status $(jq -r .
 status=$(call GET "/personas/$PERSONA_ID" "${AUTH[@]}")
 check "persona now has 3 more messages" "200 37" "$status $(jq -r .messageCount /tmp/smoke-body)"
 
+# ---------- chat ----------
+# EXPECT_SOURCE: "retrieval" (no model), "model" (a model server is running) or empty to accept any.
+EXPECT_SOURCE="${EXPECT_SOURCE:-}"
+JSON=(-H 'Content-Type: application/json')
+
+status=$(call POST "/personas/$PERSONA_ID/chat" "${AUTH[@]}" "${JSON[@]}" -d '{"message":"   "}')
+check "empty chat message is refused" "400 empty_message" "$status $(jq -r .code /tmp/smoke-body)"
+
+status=$(call POST "/personas/$PERSONA_ID/chat" "${AUTH[@]}" "${JSON[@]}" -d '{"message":"kya kar rahi ho"}')
+check "chat returns a reply" "200 true" "$status $(jq -r '.reply.lines | length > 0' /tmp/smoke-body)"
+REPLY_ID=$(jq -r .reply.id /tmp/smoke-body)
+SOURCE=$(jq -r .meta.source /tmp/smoke-body)
+check "reply comes from the expected source" "${EXPECT_SOURCE:-$SOURCE}" "$SOURCE"
+check "reply used real examples" "true" "$(jq -r '.meta.examplesUsed > 0' /tmp/smoke-body)"
+echo "        reply: $(jq -c .reply.lines /tmp/smoke-body)  [source: $SOURCE]"
+
+curl -sN -X POST "$BASE/personas/$PERSONA_ID/chat/stream" "${AUTH[@]}" "${JSON[@]}" -d '{"message":"movie chalein kal?"}' > /tmp/smoke-stream
+check "stream sends start, tokens and done" "true" \
+  "$(grep -q '^event: start' /tmp/smoke-stream && grep -q '^event: token' /tmp/smoke-stream && grep -q '^event: done' /tmp/smoke-stream && echo true || echo false)"
+DONE=$(grep -A1 '^event: done' /tmp/smoke-stream | sed -n 's/^data: //p')
+check "stream's final reply has lines" "true" "$(jq -r '.reply.lines | length > 0' <<<"$DONE")"
+
+status=$(call GET "/personas/$PERSONA_ID/chat" "${AUTH[@]}")
+check "history has both exchanges (4 messages)" "200 4" "$status $(jq -r .total /tmp/smoke-body)"
+
+status=$(call POST "/personas/$PERSONA_ID/chat/$REPLY_ID/feedback" "${AUTH[@]}" "${JSON[@]}" -d '{"rating":"sideways"}')
+check "unknown rating is refused" "400 invalid_rating" "$status $(jq -r .code /tmp/smoke-body)"
+
+status=$(call POST "/personas/$PERSONA_ID/chat/$REPLY_ID/feedback" "${AUTH[@]}" "${JSON[@]}" -d '{"rating":"up","editedText":"padhai kar rahi hu yaar 😭\nbaad me baat karte"}')
+check "edited reply is saved" "200 2" "$status $(jq -r '.lines | length' /tmp/smoke-body)"
+
+status=$(call POST "/personas/$PERSONA_ID/chat" "${AUTH[@]}" "${JSON[@]}" -d '{"message":"kya kar rahi ho"}')
+if [[ "$SOURCE" == "retrieval" ]]; then
+  check "the edited reply is used next time for the same message" "padhai kar rahi hu yaar 😭" "$(jq -r '.reply.lines[0]' /tmp/smoke-body)"
+fi
+
+status=$(call DELETE "/personas/$PERSONA_ID/chat" "${AUTH[@]}")
+check "clear conversation" "204" "$status"
+status=$(call GET "/personas/$PERSONA_ID/chat" "${AUTH[@]}")
+check "conversation is empty after clearing" "0" "$(jq -r .total /tmp/smoke-body)"
+
 status=$(call GET "/personas/../etc" "${AUTH[@]}")
 check "path tricks in ids are refused" "true" "$([[ "$status" == 404 || "$status" == 400 ]] && echo true || echo false)"
 
